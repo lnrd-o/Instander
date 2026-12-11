@@ -1,0 +1,24 @@
+# Build outputs and extracted DEX caches
+build/
+dist/
+
+# Stock Instagram split APKs and reference clone APK
+com.instagram.android/
+clone/
+*.apk
+*.apks
+*.xapk
+
+# Local signing keystore (generated locally; never commit secrets)
+keystore/
+*.jks
+*.keystore
+
+# Compiled Java bytecode, Python caches & loose DEX files
+*.class
+*.dex
+__pycache__/
+*.pyc
+
+# Large optional reverse-engineering jar (not needed to build)
+tools/apktool_*.jar
