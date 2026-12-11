@@ -49,7 +49,12 @@ public final class ModConfig {
         if (sPrefs == null && ctx != null) {
             synchronized (ModConfig.class) {
                 if (sPrefs == null) {
-                    sPrefs = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                    try {
+                        if (android.os.Process.isIsolated()) return;
+                        sPrefs = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                    } catch (Throwable ignored) {
+                        // Isolated/restricted helper processes cannot access SharedPreferences.
+                    }
                 }
             }
         }

@@ -105,6 +105,7 @@ public final class DexPatcher {
     private static final String MEDIA_DOWNLOADER = "Lme/instander/mod/MediaDownloader;";
     private static final String COMMENT_TOOLS = "Lme/instander/mod/CommentTools;";
     private static final String FOLLOW_BADGE = "Lme/instander/mod/ProfileFollowBadge;";
+    private static final String UNFOLLOWER_TRACKER = "Lme/instander/mod/UnfollowerTracker;";
 
     @FunctionalInterface
     private interface MethodPatch {
@@ -319,12 +320,36 @@ public final class DexPatcher {
                 Arrays.asList("Landroid/view/ViewGroup;", "Lcom/instagram/mainactivity/InstagramMainActivity;",
                         "LX/05pY;", "LX/0TXX;", "Lkotlin/jvm/functions/Function1;", "I", "Z", "Z"),
                 "Landroid/view/View;", 0, DexPatcher::patchMainActivityFeedTab));
+        addHook(map, "classes2.dex", new HookSpec(
+                "LX/06uV;", "A00",
+                Arrays.asList("LX/06AA;", "LX/06uU;"),
+                "V", 0, DexPatcher::patchTigonResponseStarted));
+        addHook(map, "classes2.dex", new HookSpec(
+                "LX/06uV;", "A06",
+                Arrays.asList("LX/06uU;", "Ljava/nio/ByteBuffer;"),
+                "V", 0, DexPatcher::patchTigonResponseBody));
+        addHook(map, "classes2.dex", new HookSpec(
+                "LX/06uV;", "A03",
+                Collections.singletonList("LX/06uU;"),
+                "V", 0, DexPatcher::patchTigonResponseComplete));
+        addHook(map, "classes2.dex", new HookSpec(
+                "LX/06uV;", "A05",
+                Arrays.asList("LX/06uU;", "Ljava/io/IOException;"),
+                "V", 0, DexPatcher::patchTigonResponseError));
 
-        // 3, 4, 5, 6: classes.dex
+        // 3, 4, 5, 6, 21, 22: classes.dex
         addHook(map, "classes.dex", new HookSpec(
                 "Lcom/instagram/api/tigon/TigonServiceLayer;", "startRequestInternal",
                 Arrays.asList("LX/06uU;", "LX/03no;", "LX/06uV;"), "LX/0DaZ;", 0,
                 DexPatcher::patchTigonStartRequest));
+        addHook(map, "classes.dex", new HookSpec(
+                "Lcom/instagram/api/tigon/TigonServiceLayer;", "setupHeaders",
+                Collections.singletonList("LX/06uU;"), "V", 0,
+                DexPatcher::patchTigonSetupHeaders));
+        addHook(map, "classes.dex", new HookSpec(
+                "Lcom/instagram/service/tigon/IGTigonAuthHandler;", "getAllHeaders",
+                Collections.singletonList("Ljava/lang/String;"), "Ljava/util/Map;", 0,
+                DexPatcher::patchTigonAuthHandler));
         addHook(map, "classes.dex", new HookSpec(
                 "LX/06mo;", "A03",
                 Arrays.asList("Lcom/instagram/model/mediasize/ImageInfo;", "Ljava/lang/Integer;", "I"),
@@ -368,6 +393,10 @@ public final class DexPatcher {
                         "LX/05lX;", "Ljava/lang/String;", "Ljava/lang/String;", "Ljava/lang/String;",
                         "Lkotlin/jvm/functions/Function0;", "Lkotlin/jvm/functions/Function0;"),
                 "V", 0, DexPatcher::patchProfileFollowBadge));
+        addHook(map, "classes7.dex", new HookSpec(
+                "LX/0Bl5;", "bindView",
+                Arrays.asList("I", "Landroid/view/View;", "Ljava/lang/Object;", "Ljava/lang/Object;"),
+                "V", 0, DexPatcher::patchProfileHeaderBinder));
         addHook(map, "classes7.dex", new HookSpec(
                 "LX/050Q;", "A01",
                 Arrays.asList("Lcom/instagram/model/reels/ReelItem;", "LX/06hU;"),
@@ -1079,6 +1108,140 @@ public final class DexPatcher {
         );
         prependAtZero(impl, hook);
         System.out.println("  -> Hook 19 (LX/0Apy.A0E): sess=v" + sessReg + ", pc6=v" + pc6Reg + ", user=v" + userReg);
+    }
+
+    private static void patchProfileHeaderBinder(Method m, MutableMethodImplementation impl, int origLocals) {
+        if (origLocals < 4) throw new IllegalStateException("Need >=4 locals in LX/0Bl5.bindView");
+        int thisReg = origLocals;
+        int viewTypeReg = paramReg(m, origLocals, 0);
+        int viewReg = paramReg(m, origLocals, 1);
+        int modelReg = paramReg(m, origLocals, 2);
+
+        List<Integer> retIndices = findOpcodeIndices(impl, Opcode.RETURN_VOID);
+        if (retIndices.isEmpty()) throw new IllegalStateException("No return-void in LX/0Bl5.bindView");
+
+        for (int j = retIndices.size() - 1; j >= 0; j--) {
+            List<BuilderInstruction> hook = Arrays.asList(
+                    new BuilderInstruction22x(Opcode.MOVE_OBJECT_FROM16, 0, thisReg),
+                    new BuilderInstruction22x(Opcode.MOVE_FROM16, 1, viewTypeReg),
+                    new BuilderInstruction22x(Opcode.MOVE_OBJECT_FROM16, 2, viewReg),
+                    new BuilderInstruction22x(Opcode.MOVE_OBJECT_FROM16, 3, modelReg),
+                    new BuilderInstruction35c(Opcode.INVOKE_STATIC, 4, 0, 1, 2, 3, 0,
+                            methodRef(FOLLOW_BADGE, "onBindHeaderView",
+                                    Arrays.asList("LX/0Bl5;", "I", "Landroid/view/View;", "Ljava/lang/Object;"),
+                                    "V"))
+            );
+            insertBeforePreservingLabels(impl, retIndices.get(j), hook);
+        }
+        System.out.println("  -> Hook 20 (LX/0Bl5.bindView): retSites=" + retIndices.size());
+    }
+
+    private static void patchTigonSetupHeaders(Method m, MutableMethodImplementation impl, int origLocals) {
+        int p1 = paramReg(m, origLocals, 0);
+        List<Integer> retIndices = findOpcodeIndices(impl, Opcode.RETURN_VOID);
+        if (retIndices.isEmpty()) throw new IllegalStateException("No return-void in TigonServiceLayer.setupHeaders");
+
+        MethodReference ref = methodRef(UNFOLLOWER_TRACKER, "captureRequestAuth",
+                Collections.singletonList("LX/06uU;"), "V");
+        for (int j = retIndices.size() - 1; j >= 0; j--) {
+            insertBeforePreservingLabels(impl, retIndices.get(j),
+                    Collections.singletonList(invokeStatic1(p1, ref)));
+        }
+        System.out.println("  -> Hook 21 (TigonServiceLayer.setupHeaders): p1=v" + p1 + ", retSites=" + retIndices.size());
+    }
+
+    private static void patchTigonAuthHandler(Method m, MutableMethodImplementation impl, int origLocals) {
+        int p1 = paramReg(m, origLocals, 0);
+        if (p1 > 15) throw new IllegalStateException("Expected p1 <= 15 in IGTigonAuthHandler.getAllHeaders, got v" + p1);
+        List<Integer> retIndices = findOpcodeIndices(impl, Opcode.RETURN_OBJECT);
+        if (retIndices.isEmpty()) throw new IllegalStateException("No return-object in IGTigonAuthHandler.getAllHeaders");
+
+        MethodReference ref = methodRef(UNFOLLOWER_TRACKER, "captureAuthHeaders",
+                Arrays.asList("Ljava/lang/String;", "Ljava/util/Map;"), "V");
+        List<BuilderInstruction> insns = impl.getInstructions();
+        for (int j = retIndices.size() - 1; j >= 0; j--) {
+            int idx = retIndices.get(j);
+            int retReg = ((OneRegisterInstruction) insns.get(idx)).getRegisterA();
+            if (retReg > 15) throw new IllegalStateException("Expected retReg <= 15 in getAllHeaders, got v" + retReg);
+            insertBeforePreservingLabels(impl, idx, Collections.singletonList(
+                    new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, p1, retReg, 0, 0, 0, ref)
+            ));
+        }
+        System.out.println("  -> Hook 22 (IGTigonAuthHandler.getAllHeaders): p1=v" + p1 + ", retSites=" + retIndices.size());
+    }
+
+    private static void patchTigonResponseStarted(Method m, MutableMethodImplementation impl, int origLocals) {
+        int p0 = origLocals;
+        int p1 = paramReg(m, origLocals, 0);
+        int p2 = paramReg(m, origLocals, 1);
+        if (p0 > 15 || p1 > 15 || p2 > 15) throw new IllegalStateException("Expected p0..p2 <= 15 in LX/06uV.A00");
+        List<Integer> retIndices = findOpcodeIndices(impl, Opcode.RETURN_VOID);
+        if (retIndices.isEmpty()) throw new IllegalStateException("No return-void in LX/06uV.A00");
+
+        MethodReference ref = methodRef(UNFOLLOWER_TRACKER, "onResponseStarted",
+                Arrays.asList("Ljava/lang/Object;", "LX/06AA;", "LX/06uU;"), "V");
+        for (int j = retIndices.size() - 1; j >= 0; j--) {
+            insertBeforePreservingLabels(impl, retIndices.get(j), Collections.singletonList(
+                    new BuilderInstruction35c(Opcode.INVOKE_STATIC, 3, p0, p1, p2, 0, 0, ref)
+            ));
+        }
+        System.out.println("  -> Hook 23a (LX/06uV.A00): p0=v" + p0 + ", p1=v" + p1 + ", p2=v" + p2);
+    }
+
+    private static void patchTigonResponseBody(Method m, MutableMethodImplementation impl, int origLocals) {
+        int p0 = origLocals;
+        int p1 = paramReg(m, origLocals, 0);
+        int p2 = paramReg(m, origLocals, 1);
+        if (p0 > 15 || p1 > 15 || p2 > 15) throw new IllegalStateException("Expected p0..p2 <= 15 in LX/06uV.A06");
+        MethodReference ref = methodRef(UNFOLLOWER_TRACKER, "onResponseBody",
+                Arrays.asList("Ljava/lang/Object;", "LX/06uU;", "Ljava/nio/ByteBuffer;"), "V");
+        prependAtZero(impl, Collections.singletonList(
+                new BuilderInstruction35c(Opcode.INVOKE_STATIC, 3, p0, p1, p2, 0, 0, ref)
+        ));
+        System.out.println("  -> Hook 23b (LX/06uV.A06): p0=v" + p0 + ", p1=v" + p1 + ", p2=v" + p2);
+    }
+
+    private static void patchTigonResponseComplete(Method m, MutableMethodImplementation impl, int origLocals) {
+        int p0 = origLocals;
+        int p1 = paramReg(m, origLocals, 0);
+        if (p0 > 15 || p1 > 15) throw new IllegalStateException("Expected p0,p1 <= 15 in LX/06uV.A03");
+        List<Integer> retIndices = findOpcodeIndices(impl, Opcode.RETURN_VOID);
+        if (retIndices.isEmpty()) throw new IllegalStateException("No return-void in LX/06uV.A03");
+        MethodReference ref = methodRef(UNFOLLOWER_TRACKER, "onResponseComplete",
+                Arrays.asList("Ljava/lang/Object;", "LX/06uU;"), "V");
+        for (int j = retIndices.size() - 1; j >= 0; j--) {
+            insertBeforePreservingLabels(impl, retIndices.get(j), Collections.singletonList(
+                    new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, p0, p1, 0, 0, 0, ref)
+            ));
+        }
+        System.out.println("  -> Hook 23c (LX/06uV.A03): p0=v" + p0 + ", p1=v" + p1);
+    }
+
+    private static void patchTigonResponseError(Method m, MutableMethodImplementation impl, int origLocals) {
+        int p0 = origLocals;
+        int p1 = paramReg(m, origLocals, 0);
+        if (p0 > 15 || p1 > 15) throw new IllegalStateException("Expected p0,p1 <= 15 in LX/06uV.A05");
+        List<Integer> retIndices = findOpcodeIndices(impl, Opcode.RETURN_VOID);
+        if (retIndices.isEmpty()) throw new IllegalStateException("No return-void in LX/06uV.A05");
+        MethodReference ref = methodRef(UNFOLLOWER_TRACKER, "onResponseError",
+                Arrays.asList("Ljava/lang/Object;", "LX/06uU;"), "V");
+        for (int j = retIndices.size() - 1; j >= 0; j--) {
+            insertBeforePreservingLabels(impl, retIndices.get(j), Collections.singletonList(
+                    new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, p0, p1, 0, 0, 0, ref)
+            ));
+        }
+        System.out.println("  -> Hook 23d (LX/06uV.A05): p0=v" + p0 + ", p1=v" + p1);
+    }
+
+    private static List<Integer> findOpcodeIndices(MutableMethodImplementation impl, Opcode target) {
+        List<Integer> out = new ArrayList<>();
+        List<BuilderInstruction> insns = impl.getInstructions();
+        for (int i = 0; i < insns.size(); i++) {
+            if (insns.get(i).getOpcode() == target) {
+                out.add(i);
+            }
+        }
+        return out;
     }
 
     // ==================== Entry / Label / Register Helpers ====================

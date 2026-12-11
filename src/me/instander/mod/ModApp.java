@@ -11,6 +11,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.widget.Toast;
 import java.lang.ref.WeakReference;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Bootstrapper called from InstagramAppShell.onCreate() to track foreground activity
@@ -22,11 +23,16 @@ public final class ModApp {
     private static volatile WeakReference<Activity> sTopActivity = new WeakReference<>(null);
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static volatile boolean sInitialized = false;
+    private static final AtomicInteger sStartedActivities = new AtomicInteger(0);
+    private static volatile boolean sWasBackgrounded = false;
 
     private ModApp() {}
 
     public static void init(Application app) {
         if (app == null) return;
+        try {
+            if (android.os.Process.isIsolated()) return;
+        } catch (Throwable ignored) {}
         sApp = app;
         ModConfig.init(app);
         if (sInitialized) return;
@@ -35,10 +41,25 @@ public final class ModApp {
         ensureNotificationChannels(app);
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override public void onActivityCreated(Activity a, Bundle b) { updateTop(a); }
-            @Override public void onActivityStarted(Activity a) { updateTop(a); }
+            @Override public void onActivityStarted(Activity a) {
+                updateTop(a);
+                int prev = sStartedActivities.getAndIncrement();
+                if (prev == 0 && sWasBackgrounded) {
+                    sWasBackgrounded = false;
+                    UnfollowerTracker.onAppForegrounded();
+                }
+            }
             @Override public void onActivityResumed(Activity a) { updateTop(a); }
             @Override public void onActivityPaused(Activity a) {}
-            @Override public void onActivityStopped(Activity a) {}
+            @Override public void onActivityStopped(Activity a) {
+                int rem = sStartedActivities.decrementAndGet();
+                if (rem <= 0) {
+                    sStartedActivities.set(0);
+                    if (a == null || !a.isChangingConfigurations()) {
+                        sWasBackgrounded = true;
+                    }
+                }
+            }
             @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
             @Override public void onActivityDestroyed(Activity a) {
                 Activity cur = sTopActivity.get();
